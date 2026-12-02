@@ -462,7 +462,9 @@ public final class SaoHelmetPage extends StackPane {
             List<Path> files = SaoPackApp.files(e);
             if (files.isEmpty() || SaoPackApp.blocked()) return;
             boolean jars = files.stream().allMatch(f -> f.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".jar"));
-            if (app == null || app != packWin) openPack(jars ? SaoPackApp.Mode.LAUNCHER : SaoPackApp.Mode.PACK);
+            boolean supplement = service.acceptsLocalMods(files);
+            if (app == null || app != packWin || supplement && packMode != SaoPackApp.Mode.PACK)
+                openPack(jars && !supplement ? SaoPackApp.Mode.LAUNCHER : SaoPackApp.Mode.PACK);
             SaoPackApp.accept(service, files);
             e.setDropCompleted(true);
             e.consume();

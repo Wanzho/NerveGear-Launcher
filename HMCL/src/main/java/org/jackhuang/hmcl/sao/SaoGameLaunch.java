@@ -131,7 +131,7 @@ final class SaoGameLaunch {
                     boolean install = previous == null || VersionNumber.compare(pack.manifest().version(), previous.version()) > 0;
                     if (install) owner.extras.checkInstallCapacity();
                     owner.steps.ensureInstalled(false);
-                    if (install) owner.installer.apply(pack, false);
+                    if (install) owner.maintenance.applyActive(pack, false);
                     launchManifest = pack.manifest();
                 }
                 owner.files.enforceRequiredResources();

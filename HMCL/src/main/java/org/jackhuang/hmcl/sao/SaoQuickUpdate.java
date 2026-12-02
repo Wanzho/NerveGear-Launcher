@@ -347,7 +347,7 @@ public record SaoQuickUpdate(String from, String to, SaoPackManifest before, Sao
                                 || file.downloads().size() != 1 || !officialModUrl(file.downloads().get(0)))
                             throw new IOException("Quick-update mod source must use its official Modrinth file: " + path);
                         Files.deleteIfExists(target);
-                        downloader.downloadOfficialMod(file, target);
+                        downloader.downloadOfficialMod(file, target, update.expected().get(path));
                     } else {
                         if (entry == null || entry.isDirectory() || entry.getSize() != file.size()) throw new IOException("Quick-update payload missing: " + path);
                         try (InputStream input = zip.getInputStream(entry); OutputStream output = Files.newOutputStream(target)) { copy(input, output, file.size()); }

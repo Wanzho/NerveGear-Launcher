@@ -71,6 +71,11 @@ public final class SaoPackInstaller {
             download(file, destination);
         }
 
+        /// Carries an authenticated quick-update digest for downloaders that accept supplemental local files.
+        default void downloadOfficialMod(SaoPackManifest.PackFile file, Path destination, @Nullable String sha256) throws Exception {
+            downloadOfficialMod(file, destination);
+        }
+
         /// Fetches all dependencies with at most six workers, draining every failure before returning.
         /// Implementations may publish richer transfer snapshots; destinations always belong to private staging.
         default void downloadAll(Map<SaoPackManifest.PackFile, Path> files) throws Exception {
@@ -327,12 +332,12 @@ public final class SaoPackInstaller {
                 staged++;
             }
             // All remote bytes stay in this transaction's stage until the entire batch verifies. Files verified by an
-            // earlier failed batch are reused from the SHA-1 cache, and this batch's verified files are kept there on failure.
+            // earlier failed batch stay in the cache until the whole install succeeds, even across multiple failed retries.
             Path cache = instance.resolve(DOWNLOAD_CACHE);
             Map<SaoPackManifest.PackFile, Path> missing = new LinkedHashMap<>();
             for (var item : remote.entrySet()) {
                 Path cached = SaoPackFiles.resolve(cache, item.getKey().sha1());
-                if (SaoPackFiles.matches(cached, item.getKey())) SaoPackFiles.atomicMove(cached, item.getValue());
+                if (SaoPackFiles.matches(cached, item.getKey())) Files.copy(cached, item.getValue());
                 else missing.put(item.getKey(), item.getValue());
             }
             try { downloader.downloadAll(missing); }
@@ -484,7 +489,7 @@ public final class SaoPackInstaller {
             Files.createDirectories(cache);
             for (var item : files.entrySet()) {
                 Path cached = SaoPackFiles.resolve(cache, item.getKey().sha1());
-                if (!Files.exists(cached, LinkOption.NOFOLLOW_LINKS) && SaoPackFiles.matches(item.getValue(), item.getKey()))
+                if (!SaoPackFiles.matches(cached, item.getKey()) && SaoPackFiles.matches(item.getValue(), item.getKey()))
                     SaoPackFiles.atomicMove(item.getValue(), cached);
             }
         } catch (IOException | RuntimeException cacheFailure) { failure.addSuppressed(cacheFailure); }

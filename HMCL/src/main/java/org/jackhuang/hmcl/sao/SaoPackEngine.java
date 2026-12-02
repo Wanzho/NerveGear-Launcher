@@ -489,6 +489,11 @@ public final class SaoPackEngine implements SaoLauncherService, AutoCloseable {
             /// Applies the official CDN policy on the currently bound game bridge.
             @Override public void downloadOfficialMod(SaoPackManifest.PackFile file, Path path) throws Exception { game.downloadOfficialMod(file, path); }
 
+            /// Passes the signed quick-update digest to the current bridge.
+            @Override public void downloadOfficialMod(SaoPackManifest.PackFile file, Path path, @Nullable String sha256) throws Exception {
+                game.downloadOfficialMod(file, path, sha256);
+            }
+
             /// Preserves detailed counters and all-file failure reporting for the entire batch.
             @Override public void downloadAll(Map<SaoPackManifest.PackFile, Path> files) throws Exception { game.downloadAll(files); }
         }, Map.of(), this::reportProgress);
@@ -938,6 +943,37 @@ public final class SaoPackEngine implements SaoLauncherService, AutoCloseable {
     /// Accumulates good snapshots even when a batch also contains a wrong file; full packs supersede quick hops.
     @Override public CompletableFuture<Void> acceptDroppedFiles(List<Path> paths) { return maintenance.acceptDroppedFiles(paths); }
 
+    /// Shows the supplemental drop action only for the current verified download inventory.
+    @Override public boolean localModsAvailable() {
+        @Nullable SaoLocalModSupply local = game.localMods();
+        return local != null && local.available();
+    }
+
+    /// Leaves ZIPs and launcher update artifacts on the existing import route.
+    @Override public boolean acceptsLocalMods(List<Path> paths) {
+        @Nullable SaoLocalModSupply local = game.localMods();
+        return local != null && local.accepts(paths);
+    }
+
+    /// Snapshots dropped bytes off the UI thread without waiting for the installer that consumes them.
+    @Override public CompletableFuture<Void> supplyLocalMods(List<Path> paths) {
+        @Nullable SaoLocalModSupply local = game.localMods();
+        if (closed.get() || uninstalling.get() || local == null)
+            return CompletableFuture.failedFuture(new IOException("当前没有待补齐的模组"));
+        @Unmodifiable List<Path> files = List.copyOf(paths);
+        try {
+            return CompletableFuture.runAsync(() -> {
+                try {
+                    for (Path path : files) local.supply(path);
+                } catch (IOException failure) {
+                    throw new java.util.concurrent.CompletionException(failure);
+                }
+            }, desktopWorker);
+        } catch (java.util.concurrent.RejectedExecutionException closing) {
+            return CompletableFuture.failedFuture(new IOException("启动器正在关闭", closing));
+        }
+    }
+
     /// {@inheritDoc}
     @Override public ReadOnlyObjectProperty<SaoData.UpdateStatus> updateStatus() { return updateStatus.getReadOnlyProperty(); }
 
@@ -1101,6 +1137,11 @@ public final class SaoPackEngine implements SaoLauncherService, AutoCloseable {
 
             /// Applies the official CDN policy on the currently bound game bridge.
             @Override public void downloadOfficialMod(SaoPackManifest.PackFile file, Path path) throws Exception { game.downloadOfficialMod(file, path); }
+
+            /// Passes the signed quick-update digest to the current bridge.
+            @Override public void downloadOfficialMod(SaoPackManifest.PackFile file, Path path, @Nullable String sha256) throws Exception {
+                game.downloadOfficialMod(file, path, sha256);
+            }
 
             /// Preserves batch verification and failure reporting.
             @Override public void downloadAll(Map<SaoPackManifest.PackFile, Path> batch) throws Exception { game.downloadAll(batch); }

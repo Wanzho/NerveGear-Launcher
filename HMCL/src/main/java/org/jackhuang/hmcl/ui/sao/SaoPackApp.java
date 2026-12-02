@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.ui.sao;
 
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
+import javafx.beans.binding.Bindings;
 import javafx.beans.Observable;
 import javafx.beans.property.ReadOnlyIntegerProperty;
 import javafx.beans.property.ReadOnlyIntegerWrapper;
@@ -73,6 +74,10 @@ final class SaoPackApp {
     private static final ReadOnlyIntegerWrapper BUSY = new ReadOnlyIntegerWrapper();
     /// The last drop's result: null while none, "" when it went through, else the reason.
     private static final ReadOnlyObjectWrapper<@Nullable String> RESULT = new ReadOnlyObjectWrapper<>();
+    /// Last supplemental drop result, separate from the install's progress or failure.
+    private static final ReadOnlyObjectWrapper<@Nullable String> LOCAL_RESULT = new ReadOnlyObjectWrapper<>();
+    /// Keeps a slower drop from replacing the most recent feedback.
+    private static long localDropGeneration;
     /// The first-open checks, once they are in (null until then).
     private static final ReadOnlyObjectWrapper<@Nullable List<SaoData.SystemCheck>> CHECKS = new ReadOnlyObjectWrapper<>();
 
@@ -128,6 +133,18 @@ final class SaoPackApp {
     /// Hands files to the backend (full packs, quick updates and launcher files alike, in any order).
     static void accept(SaoLauncherService s, List<Path> files) {
         if (files.isEmpty() || blocked()) return;
+        long generation = ++localDropGeneration;
+        if (s.acceptsLocalMods(files)) {
+            LOCAL_RESULT.set("正在校验本地模组…");
+            s.supplyLocalMods(List.copyOf(files)).whenComplete((ok, err) -> Platform.runLater(() -> {
+                if (generation != localDropGeneration) return;
+                @Nullable Throwable failure = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
+                LOCAL_RESULT.set(failure == null ? "本地模组已校验，可用于当前安装或重试"
+                        : java.util.Objects.toString(failure.getMessage(), "无法读取本地模组"));
+            }));
+            return;
+        }
+        LOCAL_RESULT.set(null);
         BUSY.set(BUSY.get() + 1);
         RESULT.set(null);
         s.acceptDroppedFiles(List.copyOf(files)).whenComplete((ok, err) -> Platform.runLater(() -> {
@@ -222,6 +239,12 @@ final class SaoPackApp {
         HBox statusRow = new HBox(8, status, grow(), percent);
         statusRow.setAlignment(Pos.BASELINE_LEFT);
         VBox statusBox = SaoMotion.revealOne(new VBox(6, statusRow, statusBar));
+        Text localNotice = dim("", 12.5);
+        localNotice.setWrappingWidth(SaoApps.W - 64);
+        localNotice.textProperty().bind(Bindings.createStringBinding(
+                () -> pack ? java.util.Objects.toString(LOCAL_RESULT.get(), "") : "", LOCAL_RESULT));
+        localNotice.visibleProperty().bind(localNotice.textProperty().isNotEmpty());
+        localNotice.managedProperty().bind(localNotice.visibleProperty());
 
         VBox checks = SaoMotion.reveal(new VBox(6));
 
@@ -236,7 +259,9 @@ final class SaoPackApp {
         pick.setOnAction(e -> {
             FileChooser c = new FileChooser();
             c.setTitle("选择文件");
-            c.getExtensionFilters().add(pack ? new FileChooser.ExtensionFilter("整合包", "*.zip")
+            if (pack && s.localModsAvailable())
+                c.getExtensionFilters().add(new FileChooser.ExtensionFilter("整合包或本地模组", "*.zip", "*.jar"));
+            else c.getExtensionFilters().add(pack ? new FileChooser.ExtensionFilter("整合包", "*.zip")
                     : new FileChooser.ExtensionFilter("启动器", "*.jar", "*.zip"));
             @Nullable List<File> chosen = c.showOpenMultipleDialog(win.getScene() != null ? win.getScene().getWindow() : null);
             if (chosen != null) accept(s, chosen.stream().map(File::toPath).toList());
@@ -370,7 +395,9 @@ final class SaoPackApp {
             boolean jarOk = meta != null && !u.launcherBlocked() && meta.launcher().artifact() != null
                     && !meta.launcher().nativeRequired() && !lu.restartRequired();
             boolean takesFiles = pack || jarOk;
-            drop.setDisable(busy || block);
+            boolean localMods = pack && s.localModsAvailable();
+            if (pack) dropSub.setText(localMods ? "可拖入待下载模组的 .jar 文件" : ".zip");
+            drop.setDisable(block || busy && !localMods);
             pick.setDisable(busy || block);
             drop.setVisible(takesFiles);
             drop.setManaged(takesFiles);
@@ -383,7 +410,9 @@ final class SaoPackApp {
         };
 
         drop.setOnDragOver(e -> {
-            if (e.getDragboard().hasFiles() && !drop.isDisabled()) e.acceptTransferModes(TransferMode.COPY);
+            boolean busy = BUSY.get() > 0 || s.state().get() == SaoPackState.WORKING;
+            if (e.getDragboard().hasFiles() && !drop.isDisabled() && (!busy || s.acceptsLocalMods(files(e))))
+                e.acceptTransferModes(TransferMode.COPY);
             e.consume();
         });
         drop.setOnDragEntered(e -> {
@@ -417,7 +446,7 @@ final class SaoPackApp {
         refresh.run();
 
         VBox top = new VBox(6, message, sub);
-        VBox content = new VBox(10, top, chips, errorBox, checks, candidate, drop, statusBox);
+        VBox content = new VBox(10, top, chips, errorBox, checks, candidate, drop, localNotice, statusBox);
         content.setMinWidth(0);
         var viewport = scroll(content);
         viewport.setMinHeight(0);

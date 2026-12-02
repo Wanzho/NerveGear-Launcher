@@ -99,6 +99,7 @@ final class SaoGameBridge {
         provider.setVersionListSource(source);
         modDownloads = new SaoModDownloads(provider, snapshot -> installProgress.accept(snapshot));
         modDownloads.useOfflineRoot(root);
+        modDownloads.useLocalModRoot(instanceDir());
         // Files the player already has in PCL/HMCL/official .minecraft are copied (verified) instead of downloaded.
         existingCache = new SaoExistingMinecraft.Cache(root.resolve("dependencies"), () -> SaoReuseSources.read(root));
         dependencies = new DefaultDependencyManager(repository, provider, existingCache);
@@ -219,6 +220,19 @@ final class SaoGameBridge {
 
     /// Downloads the exact missing remote inventory with six workers and checksum-verified publication.
     void downloadAll(Map<SaoPackManifest.PackFile, Path> files) throws Exception { modDownloads.downloadAll(files); }
+
+    /// Handles a remote dependency from a signed quick-update inventory.
+    void downloadOfficialMod(SaoPackManifest.PackFile file, Path destination, @Nullable String sha256) throws Exception {
+        modDownloads.downloadOfficialMod(file, destination, sha256);
+    }
+
+    /// Runs the preserving installer with supplemental file admission for authenticated packs.
+    <T> T withLocalMods(boolean trusted, java.util.concurrent.Callable<T> operation) throws Exception {
+        return modDownloads.withLocalMods(trusted, operation);
+    }
+
+    /// Exposes the active or failed download inventory for the instance's supplement UI.
+    @Nullable SaoLocalModSupply localMods() { return modDownloads.localMods(); }
 
     /// Connects detailed install snapshots before worker operations begin.
     void observeInstallProgress(java.util.function.Consumer<SaoInstallProgress> observer) { installProgress = observer; }

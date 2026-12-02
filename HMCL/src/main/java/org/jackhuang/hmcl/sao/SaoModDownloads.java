@@ -49,6 +49,29 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
     /// Registers the owned source directory without initiating I/O.
     void useOfflineRoot(Path root) { offlineRoot = root; }
 
+    /// The instance-local supplement for a verified install, if configured by the launcher.
+    private @Nullable SaoLocalModSupply localMods;
+    /// Only the authenticated installer path may advertise download slots.
+    private volatile boolean trustedInstall;
+
+    /// Binds the installer cache without opening or writing any files.
+    void useLocalModRoot(Path root) { localMods = new SaoLocalModSupply(root); }
+
+    /// Uses the active instance's supplement for drop routing and validation.
+    @Nullable SaoLocalModSupply localMods() { return localMods; }
+
+    /// Keeps failed requests available for retry, and drops them when a different installer operation starts.
+    <T> T withLocalMods(boolean trusted, Callable<T> operation) throws Exception {
+        @Nullable SaoLocalModSupply local = localMods;
+        if (local != null) local.clear();
+        trustedInstall = trusted;
+        try {
+            T result = operation.call();
+            if (local != null) local.clear();
+            return result;
+        } finally { trustedInstall = false; }
+    }
+
     /// Fixed bulk limit, independent of the player's Minecraft/assets concurrency preference.
     static final int PARALLELISM = 6;
     /// Identifies this launcher on every request and redirect, without account or machine identifiers.
@@ -130,12 +153,17 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
 
     /// Starts a fresh stage and waits for all files, collecting every terminal failure before throwing.
     @Override public void downloadAll(Map<SaoPackManifest.PackFile, Path> files) throws Exception {
-        beginDownloads(files);
+        beginDownloads(files, null);
         runBatch(this, files);
     }
 
     /// Opens one measured download stage for either a batch or a standalone official quick dependency.
-    private synchronized void beginDownloads(Map<SaoPackManifest.PackFile, Path> files) {
+    private synchronized void beginDownloads(Map<SaoPackManifest.PackFile, Path> files, @Nullable String sha256) {
+        @Nullable SaoLocalModSupply local = localMods;
+        if (local != null) {
+            if (trustedInstall) local.begin(files.keySet(), sha256);
+            else local.clear();
+        }
         remaining.clear();
         largestFirst(files).forEach(item -> remaining.put(item.getKey().path(), "等待连接"));
         partial.clear(); failures.clear(); completed = 0; total = files.size(); verifiedBytes = 0;
@@ -191,9 +219,14 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
 
     /// Uses only the manifest's one official file URL, including on range retries and redirects.
     @Override public void downloadOfficialMod(SaoPackManifest.PackFile file, Path destination) throws Exception {
+        downloadOfficialMod(file, destination, null);
+    }
+
+    /// Adds the verified quick-update SHA-256 to the file identity for local reuse.
+    @Override public void downloadOfficialMod(SaoPackManifest.PackFile file, Path destination, @Nullable String sha256) throws Exception {
         if (file.downloads().size() != 1 || !SaoQuickUpdate.officialModUrl(file.downloads().get(0)))
             throw new IOException("Invalid official Modrinth URL");
-        beginDownloads(Map.of(file, destination));
+        beginDownloads(Map.of(file, destination), sha256);
         download(file, destination, true);
     }
 
@@ -205,7 +238,9 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
         DownloadCandidates resolved = DownloadCandidates.of(file.downloads().get(0));
         Files.createDirectories(destination.toAbsolutePath().getParent());
         Path staged = Files.createTempFile(destination.toAbsolutePath().getParent(), ".sao-download-", ".part");
-        TransferTask task = new TransferTask(resolved, staged, file, officialOnly);
+        @Nullable SaoLocalModSupply local = trustedInstall ? localMods : null;
+        SaoLocalModSupply.@Nullable Pending supplement = local == null ? null : local.lookup(file);
+        TransferTask task = new TransferTask(resolved, staged, file, officialOnly, supplement);
         workers.add(worker);
         boolean verified = false;
         String actualSha1 = "";
@@ -216,20 +251,40 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
                 task.finalHost = "existing"; actualSha1 = file.sha1(); verified = true; return;
             }
             @Nullable Path localRoot = offlineRoot;
-            if (localRoot != null && SaoOfflineBundle.copyMod(localRoot, file, staged)) {
+            if (local != null && supplement != null && local.copy(supplement, staged)) {
+                task.finalHost = "local-mod";
+            } else if (localRoot != null && SaoOfflineBundle.copyMod(localRoot, file, staged)) {
                 task.finalHost = "offline-bundle";
-            } else try (@Nullable InputStream bundled = SaoModDownloads.class.getResourceAsStream("/assets/sao/files/" + file.sha1())) {
+            } else {
+                try (@Nullable InputStream bundled = SaoModDownloads.class.getResourceAsStream("/assets/sao/files/" + file.sha1())) {
                     if (bundled != null) Files.copy(bundled, staged, StandardCopyOption.REPLACE_EXISTING);
                     else {
-                        task = new TransferTask(officialOnly ? resolved : candidates.apply(file.downloads()), staged, file, officialOnly);
-                        task.run();
+                        task = new TransferTask(officialOnly ? resolved : candidates.apply(file.downloads()), staged, file, officialOnly, supplement);
+                        if (local == null || supplement == null) task.run();
+                        else {
+                            final TransferTask running = task;
+                            local.transfer(supplement, running::stopForLocalMod);
+                            try {
+                                if (!supplement.supplied) task.run();
+                            } catch (Exception failure) {
+                                if (!supplement.supplied || closed || worker.isInterrupted()) throw failure;
+                            }
+                            if (supplement.supplied) {
+                                if (!local.copy(supplement, staged)) throw new IOException("本地模组缓存未通过校验：" + file.path());
+                                task.finalHost = "local-mod";
+                            }
+                        }
                     }
                 }
+            }
             if (closed || worker.isInterrupted()) throw new InterruptedException();
             if (Files.size(staged) != file.size()) throw new IOException("Pack size mismatch: " + file.path());
             try (InputStream input = Files.newInputStream(staged)) { actualSha1 = SaoPackArchive.sha1(input); }
             if (!actualSha1.equals(file.sha1())) throw new IOException("Pack SHA-1 mismatch: " + file.path());
-            if (!SaoPackFiles.matches(staged, file)) throw new IOException("Pack index digest mismatch: " + file.path());
+            if (!(supplement == null ? SaoPackFiles.matches(staged, file) : supplement.matches(staged)))
+                throw new IOException("Pack index digest mismatch: " + file.path());
+            if (officialOnly && supplement != null && local != null && !task.finalHost.equals("local-mod"))
+                local.retain(supplement, staged);
             SaoPackFiles.atomicMove(staged, destination);
             verified = true;
         } catch (Exception failure) {
@@ -239,6 +294,7 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
         } finally {
             try { Files.deleteIfExists(staged); }
             finally {
+                if (local != null && supplement != null) local.finish(supplement, verified);
                 workers.remove(worker);
                 connections.removeAll(task.requests);
                 double seconds = (System.nanoTime() - start) / 1_000_000_000.0;
@@ -289,6 +345,8 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
     /// Interrupts active requests; installer waits for the workers before deleting its private stage.
     @Override public void close() {
         closed = true;
+        @Nullable SaoLocalModSupply local = localMods;
+        if (local != null) local.clear();
         workers.forEach(Thread::interrupt);
         connections.forEach(HttpURLConnection::disconnect);
     }
@@ -300,6 +358,8 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
         private final SaoPackManifest.PackFile file;
         /// Quick-update remote dependencies must stay on the publisher's CDN.
         private final boolean officialOnly;
+        /// Optional verified local replacement for this file alone.
+        private final SaoLocalModSupply.@Nullable Pending supplement;
         /// Actual request history, guarded by the list while range workers record concurrent responses.
         private final List<SaoInstallProgress.Attempt> attempts = new ArrayList<>();
         /// Connections registered for cancellation and removed when the file finishes.
@@ -325,10 +385,12 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
         }
 
         /// Disables URL/ETag caching so an unchecked cached result cannot bypass the index digest.
-        private TransferTask(DownloadCandidates candidates, Path path, SaoPackManifest.PackFile file, boolean officialOnly) {
+        private TransferTask(DownloadCandidates candidates, Path path, SaoPackManifest.PackFile file, boolean officialOnly,
+                             SaoLocalModSupply.@Nullable Pending supplement) {
             super(candidates, path, new IntegrityCheck("SHA-1", file.sha1()));
             this.file = file;
             this.officialOnly = officialOnly;
+            this.supplement = supplement;
             addIntegrityCheckHandler((temporary, target) -> {
                 if (Files.size(temporary) != file.size()) throw new IOException("Index size mismatch: " + file.path());
             });
@@ -343,13 +405,19 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
             if (!SaoPackFiles.matches(getPath(), file)) throw new IOException("Cached dependency does not match index SHA-1/size");
         }
 
+        /// Unblocks this transfer's requests without cancelling unrelated downloads or interrupting the installer worker.
+        private void stopForLocalMod() { requests.forEach(HttpURLConnection::disconnect); }
+
+        /// Stops the current mirror's retries once its exact replacement is ready.
+        @Override protected boolean shouldRetry(Exception failure) { return supplement == null || !supplement.supplied; }
+
         /// Records each real request, setting UA after HMCL's defaults and before connect.
         @Override protected void configureConnection(HttpURLConnection connection) throws IOException, InterruptedException {
             String host = connection.getURL().getHost();
             if (officialOnly && !SaoQuickUpdate.officialModUrl(connection.getURL().toExternalForm()))
                 throw new IOException("Modrinth redirected outside its official version-file CDN");
             if (!allowedHosts.isEmpty() && !allowedHosts.contains(host)) throw new IOException("Proof host is not allowed: " + host);
-            if (closed) throw new InterruptedException();
+            if (closed || supplement != null && supplement.supplied) throw new InterruptedException();
             if (host.equals("mod.mcimirror.top")) PACER.acquire();
             if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
             connection.setRequestProperty("User-Agent", USER_AGENT);
@@ -359,6 +427,7 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
                 attempts.add(new SaoInstallProgress.Attempt(connection.getURL().toString(), host, 0));
             }
             requests.add(connection); connections.add(connection);
+            if (supplement != null && supplement.supplied) throw new InterruptedException();
         }
 
         /// Saves only URL, host and status, never response credentials or unrelated headers.
@@ -387,6 +456,7 @@ final class SaoModDownloads implements SaoPackInstaller.Downloader, AutoCloseabl
 
         /// Counts network payload once, including discarded retries, and reports retained range progress.
         @Override protected void downloadProgress(long received, long retained) throws IOException {
+            if (supplement != null && supplement.supplied) throw new IOException("Exact local dependency supplied");
             if (retained > file.size()) throw new IOException("Index byte limit exceeded: " + file.path());
             synchronized (SaoModDownloads.this) {
                 bytes += received;

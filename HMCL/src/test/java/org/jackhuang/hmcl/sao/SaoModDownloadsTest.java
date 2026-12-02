@@ -68,6 +68,162 @@ class SaoModDownloadsTest {
         assertEquals(0, last.networkBytes());
     }
 
+    /// A matching local JAR stops only its own pending transfer; rejections and duplicate drops leave the rest active.
+    @Test void localModCompletesItsInFlightDownload() throws Exception {
+        try (LocalServer server = new LocalServer()) {
+            var slow = strongFile("FancyMenu", "correct local file");
+            var other = strongFile("other", "unrelated remote file");
+            CountDownLatch pending = new CountDownLatch(1);
+            CountDownLatch otherPending = new CountDownLatch(1);
+            CountDownLatch releaseOther = new CountDownLatch(1);
+            CountDownLatch releaseSlow = new CountDownLatch(1);
+            AtomicInteger slowRequests = new AtomicInteger();
+            AtomicInteger otherRequests = new AtomicInteger();
+            server.server.createContext("/FancyMenu.jar", exchange -> {
+                slowRequests.incrementAndGet();
+                try {
+                    exchange.sendResponseHeaders(200, slow.size());
+                    exchange.getResponseBody().write('c');
+                    exchange.getResponseBody().flush();
+                    pending.countDown();
+                    releaseSlow.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally { exchange.close(); }
+            });
+            server.server.createContext("/other.jar", exchange -> {
+                otherRequests.incrementAndGet();
+                otherPending.countDown();
+                try {
+                    if (releaseOther.await(9, TimeUnit.SECONDS)) send(exchange, 200, "unrelated remote file");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally { exchange.close(); }
+            });
+            var evidence = new CopyOnWriteArrayList<SaoModDownloads.Transfer>();
+            CountDownLatch supplied = new CountDownLatch(1);
+            try (SaoModDownloads downloads = new SaoModDownloads(urls -> loopback(server, urls,
+                    Duration.ofSeconds(urls.get(0).endsWith("/FancyMenu.jar") ? 2 : 10)),
+                    snapshot -> { }, transfer -> {
+                        evidence.add(transfer);
+                        if (transfer.path().equals(slow.path())) supplied.countDown();
+                    }, Set.of("127.0.0.1"))) {
+                Path instance = temporary.resolve("instance");
+                Path local = Files.createDirectories(temporary.resolve("input")).resolve("FancyMenu.jar");
+                Path target = temporary.resolve("install/FancyMenu.jar");
+                Path untouched = temporary.resolve("install/other.jar");
+                downloads.useLocalModRoot(instance);
+                SaoLocalModSupply source = Objects.requireNonNull(downloads.localMods());
+                ExecutorService installer = Executors.newSingleThreadExecutor();
+                try {
+                    Future<?> batch = installer.submit(() -> downloads.withLocalMods(true, () -> {
+                        downloads.downloadAll(Map.of(slow, target, other, untouched));
+                        return true;
+                    }));
+                    assertTrue(pending.await(4, TimeUnit.SECONDS));
+                    assertTrue(otherPending.await(4, TimeUnit.SECONDS));
+                    assertTrue(source.accepts(List.of(local)));
+                    assertFalse(source.accepts(List.of(temporary.resolve("NerveGear-Launcher-0.1.4.jar"))));
+                    assertFalse(source.accepts(List.of(temporary.resolve("pack.zip"))));
+                    Files.writeString(local, "corrupt local file");
+                    assertThrows(IOException.class, () -> source.supply(local));
+                    assertFalse(Files.exists(target));
+                    Files.writeString(local, "correct local file");
+                    source.supply(local);
+                    source.supply(local);
+                    assertTrue(supplied.await(6, TimeUnit.SECONDS));
+                    assertEquals("correct local file", Files.readString(target));
+                    assertFalse(Files.exists(untouched));
+                    assertFalse(batch.isDone());
+                    releaseOther.countDown();
+                    batch.get(6, TimeUnit.SECONDS);
+                    assertEquals("unrelated remote file", Files.readString(untouched));
+                    assertEquals(1, slowRequests.get());
+                    assertEquals(1, otherRequests.get());
+                    assertTrue(evidence.stream().anyMatch(file -> file.path().equals(slow.path()) && file.finalHost().equals("local-mod")));
+                    assertFalse(source.available());
+                    try (var paths = Files.walk(temporary)) {
+                        assertTrue(paths.noneMatch(path -> path.getFileName().toString().endsWith(".part")));
+                    }
+                } finally {
+                    releaseSlow.countDown();
+                    releaseOther.countDown();
+                    installer.shutdownNow();
+                }
+            }
+        }
+    }
+
+    /// A drop after failure persists to retry, while the already verified files survive a second failed attempt.
+    @Test void localModAfterFailureIsReusedWithoutReDownloadingVerifiedFiles() throws Exception {
+        try (LocalServer server = new LocalServer()) {
+            var localFile = strongFile("FancyMenu", "supplied through drop");
+            var ready = strongFile("ready", "fetched only once");
+            var last = strongFile("last", "succeeds on the third try");
+            AtomicInteger localRequests = new AtomicInteger();
+            AtomicInteger readyRequests = new AtomicInteger();
+            AtomicInteger lastRequests = new AtomicInteger();
+            server.server.createContext("/FancyMenu.jar", exchange -> {
+                localRequests.incrementAndGet();
+                send(exchange, 404, "");
+            });
+            server.server.createContext("/ready.jar", exchange -> {
+                readyRequests.incrementAndGet();
+                send(exchange, 200, "fetched only once");
+            });
+            server.server.createContext("/last.jar", exchange -> {
+                int attempt = lastRequests.incrementAndGet();
+                send(exchange, attempt < 3 ? 404 : 200, attempt < 3 ? "" : "succeeds on the third try");
+            });
+            Path instance = temporary.resolve("instance");
+            Path zip = temporary.resolve("pack.zip");
+            var manifest = new SaoPackManifest("0.8.3", "1.20.1", "47.1.106", "", List.of(localFile, ready, last), List.of());
+            try (var output = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+                output.putNextEntry(new java.util.zip.ZipEntry(SaoPackManifest.NAME));
+                output.write(manifest.toJson().getBytes(StandardCharsets.UTF_8));
+                output.closeEntry();
+            }
+            SaoPackArchive pack = SaoPackArchive.open(zip);
+            try (SaoModDownloads downloader = new SaoModDownloads(urls -> loopback(server, urls, Duration.ofSeconds(2)),
+                    snapshot -> { }, transfer -> { }, Set.of("127.0.0.1"))) {
+                downloader.useLocalModRoot(instance);
+                SaoLocalModSupply source = Objects.requireNonNull(downloader.localMods());
+                var installer = new SaoPackInstaller(instance, downloader, Map.of(), (label, amount) -> { });
+                assertThrows(IOException.class, () -> downloader.withLocalMods(true, () -> installer.apply(pack, false)));
+                Path local = Files.writeString(temporary.resolve("FancyMenu.jar"), "supplied through drop");
+                source.supply(local);
+                source.supply(local);
+                assertThrows(IOException.class, () -> downloader.withLocalMods(true, () -> installer.apply(pack, false)));
+                assertEquals(1, localRequests.get());
+                assertEquals(1, readyRequests.get());
+                assertEquals(2, lastRequests.get());
+                downloader.withLocalMods(true, () -> installer.apply(pack, false));
+                assertEquals(1, localRequests.get());
+                assertEquals(1, readyRequests.get());
+                assertEquals(3, lastRequests.get());
+                assertEquals("supplied through drop", Files.readString(instance.resolve(localFile.path())));
+                assertFalse(Files.exists(instance.resolve(SaoPackInstaller.DOWNLOAD_CACHE)));
+            }
+        }
+    }
+
+    /// A hashless supplemental slot is unavailable; an authenticated quick inventory may supply its SHA-256 instead.
+    @Test void localSupplyRequiresAStrongDigestFromTheTrustedManifest() throws Exception {
+        var file = file("FancyMenu", "correct bytes");
+        Path jar = Files.writeString(temporary.resolve("FancyMenu.jar"), "correct bytes");
+        var supply = new SaoLocalModSupply(temporary.resolve("instance"));
+        supply.begin(List.of(file), null);
+        assertFalse(supply.accepts(List.of(jar)));
+        supply.begin(List.of(file), "0".repeat(64));
+        assertTrue(supply.accepts(List.of(jar)));
+        assertThrows(IOException.class, () -> supply.supply(jar));
+        supply.begin(List.of(file), SaoUpdates.sha256(jar));
+        supply.supply(jar);
+        Path staged = temporary.resolve("staged.jar");
+        assertTrue(supply.copy(Objects.requireNonNull(supply.lookup(file)), staged));
+        assertEquals("correct bytes", Files.readString(staged));
+    }
+
     /// Queue preparation starts largest jars first, preserving insertion order for equal sizes.
     @Test void largestFilesAreSubmittedFirst() throws Exception {
         Map<SaoPackManifest.PackFile, Path> files = new LinkedHashMap<>();
@@ -416,6 +572,21 @@ class SaoModDownloadsTest {
         byte @Unmodifiable [] bytes = content.getBytes(StandardCharsets.UTF_8);
         return new SaoPackManifest.PackFile("mods/" + name + ".jar", SaoPackArchive.sha1(new ByteArrayInputStream(bytes)),
                 bytes.length, null, List.of("https://cdn.modrinth.com/data/test/" + name + ".jar"));
+    }
+
+    /// Adds the strong Modrinth digest used by the signed pack in the local-drop integration tests.
+    private static SaoPackManifest.PackFile strongFile(String name, String content) throws IOException {
+        SaoPackManifest.PackFile base = file(name, content);
+        byte @Unmodifiable [] bytes = content.getBytes(StandardCharsets.UTF_8);
+        String sha512 = java.util.HexFormat.of().formatHex(org.jackhuang.hmcl.util.DigestUtils.getDigest("SHA-512").digest(bytes));
+        return new SaoPackManifest.PackFile(base.path(), base.sha1(), base.size(), null, base.downloads(), sha512);
+    }
+
+    /// Substitutes the loopback route of each indexed dependency without changing its expected bytes.
+    private static DownloadCandidates loopback(LocalServer server, List<String> urls, Duration readTimeout) {
+        String suffix = urls.get(0).substring(urls.get(0).lastIndexOf('/'));
+        return DownloadCandidates.of(List.of(new DownloadCandidate(
+                WebURL.parse(server.url(suffix)), null, 0, Duration.ofSeconds(2), readTimeout)));
     }
 
     /// Uses the production transfer subclass with deterministic local candidates and bounded timeouts.

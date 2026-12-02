@@ -219,6 +219,17 @@ public interface SaoLauncherService {
         return CompletableFuture.completedFuture(null);
     }
 
+    /// Whether a trusted mod download is accepting local files, including after a failed attempt.
+    default boolean localModsAvailable() { return false; }
+
+    /// Routes only dependencies named in the current trusted inventory away from the archive/update drag handler.
+    default boolean acceptsLocalMods(List<Path> paths) { return false; }
+
+    /// Verifies and supplies local dependencies without taking the pack transaction's operation gate.
+    default CompletableFuture<Void> supplyLocalMods(List<Path> paths) {
+        return CompletableFuture.failedFuture(new java.io.IOException("当前没有待补齐的模组"));
+    }
+
     /// Staged launcher replacement and last bootstrap rollback result; restarting uses the native shell.
     default ReadOnlyObjectProperty<SaoData.LauncherUpdate> launcherUpdate() {
         return new SimpleObjectProperty<>(new SaoData.LauncherUpdate("", false, ""));
