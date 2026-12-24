@@ -291,4 +291,22 @@ class SaoExtrasFeedbackTest {
         }
         return result;
     }
+
+    /// Redaction also covers nested failures and a long plain segment before a mailbox.
+    @Test void privateFieldsAndLongOutput() throws Exception {
+        var scrubber = new SaoFeedbackSanitizer("", "");
+        String plain = "z".repeat(16000);
+        assertEquals(plain, scrubber.publicText(plain));
+        assertFalse(scrubber.publicText(plain + "@example.invalid").contains("example.invalid"));
+        for (String line : List.of("[CHAT] hiddenContent", "C:\\Users\\EXAMPL~1\\hiddenContent",
+                "code=hiddenContent", "XBL3.0 x=hiddenContent", "ARGUS-hiddenContent"))
+            assertFalse(scrubber.scrub(line).contains("hiddenContent"));
+        String marker = UUID.randomUUID().toString();
+        org.jackhuang.hmcl.util.logging.Logger.registerAccessToken(marker);
+        var failure = new IOException("offline", new IOException(marker));
+        failure.addSuppressed(new IOException(marker));
+        String trace = org.jackhuang.hmcl.util.logging.Logger.safeTrace(failure);
+        assertFalse(trace.contains(marker));
+        assertTrue(trace.contains("offline"));
+    }
 }

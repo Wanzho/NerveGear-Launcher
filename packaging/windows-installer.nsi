@@ -191,9 +191,18 @@ FunctionEnd
 Section "Install"
   Call WaitForLauncher
   Call CheckWritable
-  ; Extract completely before touching the installed app. A previous interrupted update requires recovery first.
+  ; Never touch a partially activated installation. A lone extraction can be
+  ; quarantined intact: no installed files have been moved out of the way.
   IfFileExists "$INSTDIR\.nervegear-update-old\*.*" recovery_needed
-  IfFileExists "$INSTDIR\.nervegear-update-new\*.*" recovery_needed
+  IfFileExists "$INSTDIR\.nervegear-update-new\*.*" 0 clean_extraction
+  StrCpy $0 0
+  choose_quarantine:
+  IntOp $0 $0 + 1
+  IfFileExists "$INSTDIR\.nervegear-interrupted-$0\*.*" choose_quarantine
+  ClearErrors
+  Rename "$INSTDIR\.nervegear-update-new" "$INSTDIR\.nervegear-interrupted-$0"
+  IfErrors extraction_busy
+  clean_extraction:
   ClearErrors
   SetOutPath "$INSTDIR\.nervegear-update-new"
   File /r "${PAYLOAD}\*.*"
@@ -254,6 +263,9 @@ Section "Install"
   SetOutPath "$INSTDIR"
   RMDir /r "$INSTDIR\.nervegear-update-new"
   MessageBox MB_OK|MB_ICONSTOP "无法解压更新，原版本仍可使用。请检查磁盘可用空间，或重新下载安装程序。" /SD IDOK
+  Abort
+  extraction_busy:
+  MessageBox MB_OK|MB_ICONSTOP "无法保留上次中断的解压目录。请关闭占用安装目录的程序后重试。" /SD IDOK
   Abort
   recovery_needed:
   MessageBox MB_OK|MB_ICONSTOP "检测到未完成的更新。请先从 .nervegear-update-old 文件夹恢复原版本，再重新运行安装程序。" /SD IDOK

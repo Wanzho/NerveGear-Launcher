@@ -132,9 +132,37 @@ final class SaoFriends implements AutoCloseable {
     /// Injectable unit-test constructor; constructing the engine never starts network work.
     SaoFriends(Path root,Transport client,Consumer<String> errors) {
         this.root = root;this.client = client;this.errors = errors;
-        String id = UUID.randomUUID().toString();Path file = root.resolve("social-device");
-        try { Files.createDirectories(root); if (Files.isRegularFile(file) && Files.size(file) < 100)id = Files.readString(file).strip(); else Files.writeString(file,id,StandardOpenOption.CREATE_NEW); if (!id.matches("[A-Za-z0-9_-]{8,80}"))throw new IOException(); }
-        catch (IOException failure) { id = UUID.randomUUID().toString(); } device = id;
+        String stable;
+        try { stable = deviceId(root); }
+        catch (IOException unavailable) { stable = ""; }
+        device = stable;
+    }
+
+    /// Repair a damaged non-secret cursor identity once, with both JVM and filesystem serialization.
+    static synchronized String deviceId(Path root) throws IOException {
+        Files.createDirectories(root);
+        Path file = root.resolve("social-device");
+        try (var channel = java.nio.channels.FileChannel.open(root.resolve("social-device.lock"),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+             var lock = channel.lock()) {
+            if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid device file");
+                if (Files.size(file) < 100) {
+                    try {
+                        String saved = Files.readString(file).strip();
+                        if (saved.matches("[A-Za-z0-9_-]{8,80}")) return saved;
+                    } catch (java.nio.charset.CharacterCodingException invalid) { /* rewrite truncated text */ }
+                }
+            }
+            String id = UUID.randomUUID().toString();
+            Path tmp = Files.createTempFile(root, ".social-device-", ".tmp");
+            try {
+                Files.writeString(tmp,id);
+                try (var out = java.nio.channels.FileChannel.open(tmp, StandardOpenOption.WRITE)) { out.force(true); }
+                Files.move(tmp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+                return id;
+            } finally { Files.deleteIfExists(tmp); }
+        }
     }
 
     /// Publishes a stable read-only friends view.
@@ -156,7 +184,12 @@ final class SaoFriends implements AutoCloseable {
     synchronized void session(@Nullable Session next) { if (Objects.equals(session,next)) return;
         session = next;notifications.session(next != null);long epoch = generation.incrementAndGet();publish(() -> futures.forEach(f -> f.completeExceptionally(new SaoAccountException("账号操作已取消","cancelled"))));closeInput();cursor = 0;pending.clear();
         execute(() -> { messages.clear();older.clear();visibility.clear();loading.clear();lastTyping.clear(); if (next != null)cursor = readCursor(next);publish(() -> { if (epoch != generation.get()) return;friends.clear();requests.clear();chats.clear();views.values().forEach(List::clear); }); });
-        if (next != null && !closed.get())live.execute(() -> stream(next,epoch));
+        if (next != null && !closed.get()) {
+            if (device.isEmpty()) publish(() -> {
+                if (valid(next,epoch)) errors.accept("无法保存聊天设备信息，请检查磁盘空间和目录权限后重启。");
+            });
+            else live.execute(() -> stream(next,epoch));
+        }
     }
 
     /// Sets process presence and rotates the stream immediately so friends receive the new state.
@@ -298,5 +331,5 @@ final class SaoFriends implements AutoCloseable {
     private static String publicMessage(Throwable failure) { while (failure instanceof CompletionException && failure.getCause() != null)failure = failure.getCause(); return failure instanceof SaoAccountException ? failure.getMessage() : "聊天同步失败，稍后再试"; }
 
     /// Releases both workers and live presence; it never revokes a different device's account session.
-    @Override public void close() { if (!closed.compareAndSet(false,true)) return;@Nullable Session old = session;session = null;notifications.session(false);generation.incrementAndGet();closeInput();live.shutdownNow();worker.shutdownNow();publish(() -> futures.forEach(f -> f.completeExceptionally(new SaoAccountException("聊天服务已关闭","closed")))); if (old != null)CompletableFuture.runAsync(() -> { try { client.jsonAt(old.root(),"POST","sao/social/disconnect",object("device",device),old.token()); } catch (SaoAccountException ignored){} }); }
+    @Override public void close() { if (!closed.compareAndSet(false,true)) return;@Nullable Session old = session;session = null;notifications.session(false);generation.incrementAndGet();closeInput();live.shutdownNow();worker.shutdownNow();publish(() -> futures.forEach(f -> f.completeExceptionally(new SaoAccountException("聊天服务已关闭","closed")))); if (old != null && !device.isEmpty())CompletableFuture.runAsync(() -> { try { client.jsonAt(old.root(),"POST","sao/social/disconnect",object("device",device),old.token()); } catch (SaoAccountException ignored){} }); }
 }

@@ -109,18 +109,25 @@ public final class Logger {
         return builder.toString();
     }
 
+    /// Apply the same registered-secret filter to causes and suppressed failures on every sink.
+    public static String safeTrace(Throwable failure) {
+        var buffer = new StringWriter();
+        failure.printStackTrace(new PrintWriter(buffer));
+        return filterForbiddenToken(buffer.toString());
+    }
+
     private void handle(LogEvent event) {
         if (event instanceof LogEvent.DoLog doLog) {
             String log = format(doLog);
             Throwable exception = doLog.exception();
 
+            String trace = exception == null ? "" : safeTrace(exception);
             System.out.println(log);
-            if (exception != null)
-                exception.printStackTrace(System.out);
-
             logWriter.println(log);
-            if (exception != null)
-                exception.printStackTrace(logWriter);
+            if (!trace.isEmpty()) {
+                System.out.print(trace);
+                logWriter.print(trace);
+            }
         } else if (event instanceof LogEvent.ExportLog exportEvent) {
             logWriter.flush();
             try {

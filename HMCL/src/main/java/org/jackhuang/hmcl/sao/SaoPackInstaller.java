@@ -361,7 +361,7 @@ public final class SaoPackInstaller {
             return new Result(manifest.version(), changed.size(), removed.size(), verified, preserved);
         } catch (Exception failure) {
             // Only a journaled failed rollback needs retention. Failed staging/cache writes never keep partial payloads.
-            if (failure.getSuppressed().length > 0 && Files.exists(stage.resolve(JOURNAL))) {
+            if (failure.getSuppressed().length > 0 && !Files.notExists(stage.resolve(JOURNAL), LinkOption.NOFOLLOW_LINKS)) {
                 cleanStage = false;
             }
             throw failure;
@@ -379,7 +379,7 @@ public final class SaoPackInstaller {
         SaoPackFiles.deleteTree(stage);
     }
 
-    /// Rolls back any commit interrupted by a crash or closed window, under the instance lock; skipped while another
+    /// Rolls back any commit interrupted by a crash or closed window, under the instance lock; deferred while another
     /// launcher holds the lock.
     public void recover() throws IOException {
         if (!Files.isDirectory(instance, LinkOption.NOFOLLOW_LINKS)) return;
@@ -387,7 +387,8 @@ public final class SaoPackInstaller {
         if (Files.isSymbolicLink(lockPath)) throw new IOException("Invalid pack lock file");
         try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var lock = channel.tryLock()) {
-            if (lock != null) recoverLocked();
+            if (lock == null) throw new IOException("Another launcher is updating this instance");
+            recoverLocked();
         }
     }
 
@@ -406,11 +407,17 @@ public final class SaoPackInstaller {
         for (Path stage : stages) {
             try {
                 Path journal = stage.resolve(JOURNAL);
-                if (Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.notExists(journal, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Pack journal is unavailable");
                     // A torn journal was cut off while being written, before any instance change: nothing to undo.
                     @Nullable JsonObject entry;
                     try { entry = JsonParser.parseString(Files.readString(journal, StandardCharsets.UTF_8)).getAsJsonObject(); }
-                    catch (IOException | RuntimeException torn) { entry = null; }
+                    catch (com.google.gson.JsonParseException | IllegalStateException torn) {
+                        if (!Files.notExists(stage.resolve("backup"), LinkOption.NOFOLLOW_LINKS))
+                            throw new IOException("Unreadable pack journal with recovery data", torn);
+                        entry = null;
+                    }
                     if (entry != null) {
                         String target = entry.get("manifest").getAsString();
                         // New stages write their receipt before the journal, then move it only at commit.
@@ -424,8 +431,10 @@ public final class SaoPackInstaller {
                 }
                 cleanStage(stage);
             } catch (IOException | RuntimeException failure) {
-                // Keep the stage (and its backups) for the next start rather than blocking the launcher now.
-                LOG.warning("Pack recovery postponed for " + stage.getFileName(), failure);
+                // A later commit could otherwise be undone by this journal on the next start.
+                if (!Files.notExists(stage.resolve(JOURNAL), LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("上次更新尚未恢复，请关闭占用游戏文件的程序后重试。", failure);
+                LOG.warning("Pack stage cleanup postponed");
             }
         }
     }
@@ -443,8 +452,13 @@ public final class SaoPackInstaller {
             if (Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(target.getParent());
                 SaoPackFiles.atomicMove(backup, target);
-            } else if (added.contains(path) && !Files.exists(SaoPackFiles.resolve(stage.resolve("new"), path), LinkOption.NOFOLLOW_LINKS)) {
-                Files.deleteIfExists(target);
+            } else if (!Files.notExists(backup, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Pack backup is unavailable");
+            } else if (added.contains(path)) {
+                Path staged = SaoPackFiles.resolve(stage.resolve("new"), path);
+                if (Files.notExists(staged, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(target);
+                else if (!Files.isRegularFile(staged, LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Pack staging status is unknown");
             }
         }
     }

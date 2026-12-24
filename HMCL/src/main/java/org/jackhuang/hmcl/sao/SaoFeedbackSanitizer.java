@@ -63,7 +63,12 @@ final class SaoFeedbackSanitizer {
     /// A sensitive command flag on its own line owns the next argument, even when a command is line-wrapped.
     private static final Pattern ARGUMENT_KEY = Pattern.compile("(?i)--(?:access[-_]?token|client[-_]?token|client[-_]?secret|password|session|uuid)[\\s\"',\\]]*$");
     /// Mailboxes, including masked account displays, are personal data even in otherwise harmless logs.
-    private static final Pattern EMAIL = Pattern.compile("(?i)[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~*-]+@[\\p{L}\\p{N}.-]+(?:\\.[\\p{L}]{2,})?");
+    private static final String MAIL_CHAR = "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~*-]";
+    /// Start once per word, with no quadratic suffix scan on unbroken console output.
+    private static final Pattern EMAIL = Pattern.compile("(?<!" + MAIL_CHAR + ")" + MAIL_CHAR + "++@[\\p{L}\\p{N}.-]++");
+    /// Chat, short home names and unlabelled login artefacts must not appear in support bundles.
+    private static final Pattern PRIVATE_LINE = Pattern.compile(
+            "(?i)\\[CHAT\\]|\\bXBL3[.]0\\b|\\bARGUS-[a-z0-9_-]{8,}|\\bcode\\s*=|[a-z0-9_]{1,6}~[0-9]+[\\\\/]");
     /// IPv4 literals are removed even when followed by a port or embedded in a URL.
     private static final Pattern IPV4 = Pattern.compile("(?<![0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?::[0-9]{1,5})?(?![0-9])");
     /// IPv6, including compressed addresses, mapped IPv4 and zone suffixes; conservative over-redaction is intentional.
@@ -126,7 +131,7 @@ final class SaoFeedbackSanitizer {
             String message = line.substring(prefix.length());
             if (SAFE_DIAGNOSTIC.matcher(message.stripLeading()).matches() || SUMMARY_VERSION.matcher(message).matches())
                 return line;
-            if (AUTH.matcher(line).find() || ARGUMENT_KEY.matcher(line).find()) {
+            if (PRIVATE_LINE.matcher(line).find() || AUTH.matcher(line).find() || ARGUMENT_KEY.matcher(line).find()) {
                 String tail = line.stripTrailing(); continuation = tail.endsWith(":") || tail.endsWith("=") || ARGUMENT_KEY.matcher(tail).find();
                 sensitiveDepth = Math.max(0, structureDelta(line));
                 return omitted(prefix);

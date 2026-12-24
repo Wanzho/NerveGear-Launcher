@@ -150,7 +150,13 @@ final class SaoPackMaintenance {
 
     /// Offline readiness uses installed content, never a newer remote release as a launch prerequisite.
     SaoReadiness computeReadiness(boolean offline) throws IOException {
-        @Nullable String missing = SaoGameLocation.missing(owner.settings, owner.root);
+        return computeReadiness(offline, false);
+    }
+
+    /// Only the in-progress mover can inspect the provisional root before committing it.
+    SaoReadiness computeReadiness(boolean offline, boolean validatingCopy) throws IOException {
+        @Nullable String missing = validatingCopy ? SaoGameLocation.missingDrive(owner.settings, owner.root)
+                : SaoGameLocation.missing(owner.settings, owner.root);
         if (missing != null) return new SaoReadiness(SaoReadiness.Kind.DOWNLOAD, missing, SaoReadiness.Action.NONE);
         @Nullable SaoPackArchive pack = owner.source;
         @Nullable SaoData.VersionMetadata metadata = owner.versionMetadata;

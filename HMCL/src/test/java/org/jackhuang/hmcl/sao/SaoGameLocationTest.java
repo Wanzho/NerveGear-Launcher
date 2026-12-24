@@ -167,4 +167,30 @@ class SaoGameLocationTest {
         IOException error = assertThrows(IOException.class, () -> SaoGameLocation.validate(target, Path.of("/old"), 0, 180, store, List.of(), true));
         assertTrue(error.getMessage().contains(message), error.getMessage());
     }
+
+    /// Two open launcher windows must not replace each other's unrelated settings.
+    @Test void staleWriterPreservesNewRoot() throws Exception {
+        var a = new SaoSettings(temporary);
+        var b = new SaoSettings(temporary);
+        b.put("gameDataRoot", "moved");
+        a.put("volume", 4);
+        var latest = new SaoSettings(temporary);
+        assertEquals("moved", latest.text("gameDataRoot",""));
+        assertEquals(4, latest.number("volume",0));
+        b.put("gameDataRoot", null);
+        a.put("volume", 5);
+        assertEquals("", new SaoSettings(temporary).text("gameDataRoot",""));
+    }
+
+    /// Even a valid receipt and marker must not make an interrupted copy adoptable.
+    @Test void failedMoveCannotReplaceMoreRecentProgress() throws Exception {
+        Path old = seed(), target = temporary.resolve("unfinished");
+        var pointer = new Pointer(old, false);
+        assertThrows(IOException.class, () -> SaoGameLocation.move(old,target,pointer,Files::copy,(done,total)->{}));
+        Files.writeString(old.resolve(paths().get(0)), "newer");
+        assertFalse(SaoGameLocation.owned(target));
+        assertThrows(IOException.class, () -> SaoGameLocation.validate(target,old,0,0,NTFS,List.of(),false));
+        assertEquals("newer", Files.readString(old.resolve(paths().get(0))));
+        assertEquals(old, pointer.current);
+    }
 }

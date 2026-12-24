@@ -108,10 +108,35 @@ final class SaoArgusHttp {
 
     /// Sends a single request, using the scoped resolver only for direct HTTPS to the production ARGUS host.
     Response send(HttpRequest request, byte @Nullable [] body) throws IOException, InterruptedException {
-        if (usesArgusDns(request.uri(), ProxySelector.getDefault())) return sendDirect(argus, request, body);
-        var result = standard.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        return new Response(result.statusCode(), result.headers().firstValue("Date").orElse(null),
-                result.headers().firstValue("Content-Type").orElse(""), result.body());
+        long started = System.nanoTime();
+        long budget = request.timeout().orElse(Duration.ofSeconds(20)).toNanos();
+        Response response;
+        if (usesArgusDns(request.uri(), ProxySelector.getDefault())) {
+            response = sendDirect(argus, request, body);
+        } else {
+            var result = standard.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            response = new Response(result.statusCode(), result.headers().firstValue("Date").orElse(null),
+                    result.headers().firstValue("Content-Type").orElse(""), result.body());
+        }
+        return new Response(response.statusCode(), response.date(), response.contentType(),
+                finiteBody(response.body(), budget - (System.nanoTime() - started)));
+    }
+
+    /// Headers do not end a finite subscription's deadline. Never close another generation's stream.
+    static InputStream finiteBody(InputStream source, long remainingNanos) {
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        var deadline = DEADLINES.schedule(() -> {
+            if (closed.compareAndSet(false,true)) {
+                try { source.close(); } catch (IOException ignored) { /* expired */ }
+            }
+        }, Math.max(0L,remainingNanos), TimeUnit.NANOSECONDS);
+        return new FilterInputStream(source) {
+            /// Normal completion and deadline expiry share one release.
+            @Override public void close() throws IOException {
+                deadline.cancel(false);
+                if (closed.compareAndSet(false,true)) super.close();
+            }
+        };
     }
 
     /// Keeps account-response waits interruptible on JDKs whose streamed HTTP body reads ignore interruption.

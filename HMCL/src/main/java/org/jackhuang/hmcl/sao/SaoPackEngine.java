@@ -1179,7 +1179,7 @@ public final class SaoPackEngine implements SaoLauncherService, AutoCloseable {
                     /// Fresh location selection needs no game yet; existing games must be READY before old deletion.
                     @Override public boolean ready() throws Exception {
                         if (hasGame || adopt) {
-                            if (source == null || !computeReadiness().ready()) return false;
+                            if (source == null || !maintenance.computeReadiness(false, !adopt).ready()) return false;
                             refreshLocalNow(); refreshJavaNow();
                         }
                         return true;

@@ -344,4 +344,42 @@ class SaoPackInstallerTest {
         try { return new SaoPackManifest.PackFile(path, SaoPackArchive.sha1(new ByteArrayInputStream(bytes)), bytes.length, "overrides/" + path, List.of()); }
         catch (IOException impossible) { throw new AssertionError(impossible); }
     }
+
+    /// A retained old journal must never be replayed over a newer committed pack.
+    @Test void rollbackMustFinishBeforeAnotherUpdate() throws Exception {
+        Path instance = temporary.resolve("blocked");
+        var installer = installer(instance, new AtomicInteger());
+        installer.apply(fixture("0.8", Map.of("mods/a.jar","old"), List.of(), false), false);
+        Path stage = Files.createDirectories(instance.resolve(".sao-stage-pending"));
+        Path saved = Files.createDirectories(stage.resolve("backup/mods")).resolve("a.jar");
+        Path live = instance.resolve("mods/a.jar");
+        Files.move(live, saved);
+        Files.createDirectory(live);
+        Path obstruction = Files.writeString(live.resolve("busy"), "busy");
+        Path journal = Files.writeString(stage.resolve(SaoPackInstaller.JOURNAL),
+                "{\"manifest\":\"pending\",\"paths\":[\"mods/a.jar\"],\"changed\":[]}");
+        var update = fixture("0.9", Map.of("mods/a.jar","new"), List.of(), false);
+        assertThrows(IOException.class, installer::recover);
+        assertThrows(IOException.class, () -> installer.apply(update, false));
+        assertEquals("0.8", Objects.requireNonNull(installer.installed()).version());
+        assertTrue(Files.exists(journal));
+        assertEquals("old", Files.readString(saved));
+        Files.delete(obstruction);
+        Files.delete(live);
+        installer.apply(update, false);
+        installer.recover();
+        assertEquals("new", Files.readString(live));
+        assertEquals("0.9", Objects.requireNonNull(installer.installed()).version());
+        assertFalse(Files.exists(stage));
+    }
+
+    /// An unreadable journal is not an absent journal.
+    @Test void invalidJournalTypeRetainsBackup() throws Exception {
+        Path instance = temporary.resolve("unreadable");
+        Path stage = Files.createDirectories(instance.resolve(".sao-stage-retained"));
+        Files.createDirectory(stage.resolve(SaoPackInstaller.JOURNAL));
+        Path backup = Files.writeString(Files.createDirectories(stage.resolve("backup")).resolve("saved"), "original");
+        assertThrows(IOException.class, () -> installer(instance, new AtomicInteger()).recover());
+        assertEquals("original", Files.readString(backup));
+    }
 }

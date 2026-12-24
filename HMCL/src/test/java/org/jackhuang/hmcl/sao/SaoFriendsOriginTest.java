@@ -44,4 +44,29 @@ class SaoFriendsOriginTest {
             assertFalse(received.get(),"Old social bearer must remain bound to its issuing origin");
         } finally { second.stop(0); }
     }
+
+    /// Reopening a repaired device file must never allocate yet another device.
+    @Test void damagedDeviceIsReplacedOnce() throws Exception {
+        var path = temporary.resolve("social-device");
+        for (String broken : java.util.List.of("", "?", "x".repeat(110))) {
+            java.nio.file.Files.writeString(path,broken);
+            String repaired = SaoFriends.deviceId(temporary);
+            assertTrue(repaired.matches("[A-Za-z0-9_-]{8,80}"));
+            assertTrue(repaired.equals(SaoFriends.deviceId(temporary)));
+            assertTrue(repaired.equals(java.nio.file.Files.readString(path)));
+        }
+    }
+
+    /// Closing a stalled body expires only that response, and explicit close is idempotent.
+    @Test void finiteBodyDeadline() throws Exception {
+        var closed = new java.util.concurrent.CountDownLatch(1);
+        var count = new AtomicInteger();
+        var source = new java.io.ByteArrayInputStream(new byte[0]) {
+            @Override public void close() { count.incrementAndGet(); closed.countDown(); }
+        };
+        try (var body = SaoArgusHttp.finiteBody(source,1)) {
+            assertTrue(closed.await(3, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(1,count.get());
+    }
 }

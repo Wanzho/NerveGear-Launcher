@@ -30,6 +30,8 @@ import java.util.function.BiConsumer;
 public final class SaoGameLocation {
     /// Ownership marker, written only in empty folders or folders with a valid installed receipt.
     static final String MARKER = ".nervegear-data";
+    /// Exists from before the first copy through the final readiness check.
+    static final String INCOMPLETE = ".nervegear-move-pending";
     /// All movable game data; launcher preferences and credentials remain in Roaming.
     static final @Unmodifiable List<String> TREES = List.of("minecraft", "pack-cache", "java", "dependencies", "logs");
     /// Extra working space required beyond the existing game bytes.
@@ -144,6 +146,7 @@ public final class SaoGameLocation {
 
     /// Detects an existing data folder by marker and game directory, or a readable legacy pack receipt.
     static boolean owned(Path root) {
+        if (!Files.notExists(root.resolve(INCOMPLETE), LinkOption.NOFOLLOW_LINKS)) return false;
         if (Files.isRegularFile(root.resolve(MARKER)) && Files.isDirectory(root.resolve("minecraft"))) return true;
         try {
             return new SaoPackInstaller(root.resolve("minecraft/versions/sao-oath"), (file, path) -> { }, Map.of(), (label, progress) -> { }).installed() != null;
@@ -241,6 +244,7 @@ public final class SaoGameLocation {
         try (var entries = Files.list(target)) {
             if (entries.findAny().isPresent()) throw new IOException("搬家目标必须为空；已有数据请使用接管");
         }
+        Path pending = Files.createDirectory(target.resolve(INCOMPLETE));
         copyDirectories(old, target);
         Map<Path, String> hashes = new LinkedHashMap<>();
         for (Path relative : files) {
@@ -261,6 +265,7 @@ public final class SaoGameLocation {
         try {
             selected = true; pointer.select(target);
             if (!pointer.ready()) throw new IOException("新位置游戏尚未 READY，已回到原位置；两份数据都保留");
+            Files.delete(pending);
         } catch (Exception failure) {
             if (selected) try { pointer.select(old); } catch (Exception rollback) { failure.addSuppressed(rollback); }
             throw failure;
@@ -280,6 +285,7 @@ public final class SaoGameLocation {
                     if (!Files.exists(restored)) Files.copy(target.resolve(relative), restored, StandardCopyOption.COPY_ATTRIBUTES);
                     if (!hashes.get(relative).equals(hash(restored))) throw new IOException("旧副本恢复校验失败: " + relative);
                 }
+                Files.createDirectory(pending);
                 pointer.select(old);
             } catch (Exception restore) { cleanup.addSuppressed(restore); }
             throw new IOException("旧目录清理失败，已尝试恢复原位置；请保留两份数据: " + old + " / " + target, cleanup);
@@ -322,6 +328,13 @@ public final class SaoGameLocation {
 
     /// User-facing missing-drive diagnosis, kept distinct from an uninstalled game.
     static @Nullable String missing(SaoSettings settings, Path root) {
+        if (Files.isDirectory(root) && !Files.notExists(root.resolve(INCOMPLETE), LinkOption.NOFOLLOW_LINKS))
+            return "搬家未完成，请重新选择原游戏位置。两份数据均已保留。";
+        return missingDrive(settings, root);
+    }
+
+    /// Only used during the verified copy's own readiness check, before removing the pending marker.
+    static @Nullable String missingDrive(SaoSettings settings, Path root) {
         if (settings.text("gameDataRoot", "").isBlank() || Files.isDirectory(root)) return null;
         String text = root.toString();
         return text.length() > 1 && text.charAt(1) == ':'

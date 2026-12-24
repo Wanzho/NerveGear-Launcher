@@ -675,7 +675,7 @@ public class DefaultLauncher extends Launcher {
         }
 
         if (rawCommandLine.stream().anyMatch(StringUtils::isBlank)) {
-            throw new IllegalStateException("Illegal command line " + rawCommandLine);
+            throw new IllegalStateException("Illegal command line: blank argument");
         }
 
         if (!options.isUseCustomNatives()) {

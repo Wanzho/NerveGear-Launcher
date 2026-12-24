@@ -70,7 +70,27 @@ final class SaoSettings {
 
     /// Atomically commits one setting; the previous in-memory value survives any write failure.
     synchronized void put(String key, @Nullable Object value) throws IOException {
-        JsonObject replacement = values.deepCopy();
+        // Serialize windows in this VM as well as independent launcher processes.
+        synchronized (SaoSettings.class) {
+            Files.createDirectories(file.getParent());
+            try (var channel = java.nio.channels.FileChannel.open(file.resolveSibling("launcher-settings.lock"),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                 var lock = channel.lock()) {
+                mergeAndWrite(key, value);
+            }
+        }
+    }
+
+    /// Merge only the changed key into the last committed document while holding the settings lock.
+    private void mergeAndWrite(String key, @Nullable Object value) throws IOException {
+        JsonObject replacement;
+        try {
+            replacement = Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ? new JsonObject() : JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        } catch (RuntimeException invalid) {
+            throw new IOException("启动器设置不可读，已保留原文件", invalid);
+        }
         if (value == null) replacement.remove(key);
         else if (value instanceof Number number) replacement.addProperty(key, number);
         else if (value instanceof Boolean flag) replacement.addProperty(key, flag);
