@@ -60,13 +60,13 @@ class SaoFriendsOriginTest {
     /// Closing a stalled body expires only that response, and explicit close is idempotent.
     @Test void finiteBodyDeadline() throws Exception {
         var closed = new java.util.concurrent.CountDownLatch(1);
-        var count = new AtomicInteger();
+        var closeCalls = new AtomicInteger();
         var source = new java.io.ByteArrayInputStream(new byte[0]) {
-            @Override public void close() { count.incrementAndGet(); closed.countDown(); }
+            @Override public void close() { closeCalls.incrementAndGet(); closed.countDown(); }
         };
         try (var body = SaoArgusHttp.finiteBody(source,1)) {
             assertTrue(closed.await(3, java.util.concurrent.TimeUnit.SECONDS));
         }
-        assertEquals(1,count.get());
+        assertEquals(1,closeCalls.get());
     }
 }
