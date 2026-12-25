@@ -353,6 +353,20 @@ final class SaoUpdates {
                 || !sha256(zip).equals(digest) || Files.size(zip) != size) throw new IOException(INVALID_ARCHIVE);
     }
 
+    /// Write no more than the signed length, checking one further byte for growth.
+    static void copyExact(InputStream input, OutputStream output, long size) throws IOException {
+        if (size <= 0) throw new IOException(INVALID_ARCHIVE);
+        byte[] buffer = new byte[65536];
+        long left = size;
+        while (left > 0) {
+            int count = input.read(buffer, 0, (int) Math.min(buffer.length, left));
+            if (count <= 0) throw new IOException(INVALID_ARCHIVE);
+            output.write(buffer, 0, count);
+            left -= count;
+        }
+        if (input.read() != -1) throw new IOException(INVALID_ARCHIVE);
+    }
+
     /// Copies an untrusted drop privately before matching its compressed identity; caller deletes the snapshot.
     static Path snapshot(Path zip, long size, String digest, Path cache) throws IOException {
         if (!Files.isRegularFile(zip, LinkOption.NOFOLLOW_LINKS) || Files.size(zip) != size) throw new IOException(INVALID_ARCHIVE);
@@ -362,7 +376,13 @@ final class SaoUpdates {
             Files.createDirectories(cache); Path copy = Files.createTempFile(cache, "drop-", ".zip");
             boolean accepted = false;
             try {
-                Files.copy(zip, copy, StandardCopyOption.REPLACE_EXISTING); verify(copy, size, digest); accepted = true; return copy;
+                try (var input = Files.newInputStream(zip, LinkOption.NOFOLLOW_LINKS);
+                     var output = Files.newOutputStream(copy, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                    copyExact(input, output, size);
+                }
+                verify(copy, size, digest);
+                accepted = true;
+                return copy;
             } finally { if (!accepted) Files.deleteIfExists(copy); }
         } catch (IOException failure) { throw SaoDiskSpace.explainIo(cache, budget, failure); }
     }
@@ -370,20 +390,16 @@ final class SaoUpdates {
     /// Takes a private copy, validates exact archive bytes and manifest version, and returns that immutable input.
     /// The caller owns deletion of the returned temporary ZIP after its preserving installer transaction.
     static SaoPackArchive snapshot(Path zip, SaoData.PackRelease release, Path cache) throws IOException {
-        if (!Files.isRegularFile(zip, LinkOption.NOFOLLOW_LINKS) || Files.size(zip) != release.size()) throw new IOException(INVALID_ARCHIVE);
-        long budget = SaoDiskSpace.required(SaoPackArchive.open(zip));
-        SaoDiskSpace.require(cache, budget, SaoDiskSpace.SYSTEM);
+        Path snapshot = snapshot(zip, release.size(), release.sha256(), cache);
+        boolean accepted = false;
         try {
-            Files.createDirectories(cache);
-            Path snapshot = Files.createTempFile(cache, "download-", ".zip");
-            boolean accepted = false;
-            try {
-                Files.copy(zip, snapshot, StandardCopyOption.REPLACE_EXISTING);
-                verify(snapshot, release);
-                SaoPackArchive archive = SaoPackArchive.open(snapshot);
-                if (!archive.manifest().version().equals(release.version())) throw new IOException(INVALID_ARCHIVE);
-                accepted = true; return archive;
-            } finally { if (!accepted) Files.deleteIfExists(snapshot); }
-        } catch (IOException failure) { throw SaoDiskSpace.explainIo(cache, budget, failure); }
+            // Do not open the original with a ZIP parser. Expand the space estimate only after verification.
+            SaoPackArchive archive = SaoPackArchive.open(snapshot);
+            if (!archive.manifest().version().equals(release.version())) throw new IOException(INVALID_ARCHIVE);
+            long budget = SaoDiskSpace.required(archive);
+            SaoDiskSpace.require(cache, budget == Long.MAX_VALUE ? budget : budget - release.size(), SaoDiskSpace.SYSTEM);
+            accepted = true;
+            return archive;
+        } finally { if (!accepted) Files.deleteIfExists(snapshot); }
     }
 }
