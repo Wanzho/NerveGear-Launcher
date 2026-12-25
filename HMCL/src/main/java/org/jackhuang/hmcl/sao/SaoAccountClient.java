@@ -319,9 +319,9 @@ final class SaoAccountClient {
     private static SaoAccountException mapped(int status, byte[] bytes, String route) {
         if (route.endsWith("/sao/pow") && (status == 404 || status == 405 || status == 501))
             return new SaoAccountException("账号服务暂不支持操作验证", "powUnavailable");
-        // An account server older than sao_auth 1.9.3 has no game-scoped token; the launch falls back and logs it.
+        // An account server older than sao_auth 1.9.3 has no game-scoped token; stop the launch without revoking the session.
         if (route.endsWith("/sao/game-token") && (status == 404 || status == 405 || status == 501))
-            return new SaoAccountException("账号服务暂不支持游戏凭证", "gameTokenUnavailable");
+            return new SaoAccountException("账号服务暂不支持游戏凭证，请等待服务更新后重试", "gameTokenUnavailable");
         String message = "";
         String code = "";
         long waitSeconds = 0;

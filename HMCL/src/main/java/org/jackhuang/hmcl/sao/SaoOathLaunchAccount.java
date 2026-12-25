@@ -84,7 +84,7 @@ final class SaoOathLaunchAccount extends AuthlibInjectorAccount {
 
     /// Validates the refreshed SAO token immediately before game process construction and attaches the pinned agent.
     /// The game receives only a game-scoped token (join and validate only); the launcher session token stays in this
-    /// process. Against an account server without game tokens the session token is passed as before, and logged.
+    /// process. A missing endpoint stops only the launch. Keep the session for a later explicit retry.
     @Override public synchronized AuthInfo logIn() throws AuthenticationException {
         try {
             if (!active.getAsBoolean()) throw new SaoAccountException("请重新登录 ARGUS ID", "invalidSession");
@@ -99,21 +99,14 @@ final class SaoOathLaunchAccount extends AuthlibInjectorAccount {
                     artifact, api, metadata, gameDns);
         } catch (SaoAccountException failure) {
             // A transport outage or rate limit rejects this attempt, but does not revoke the issuing session.
-            if (!SaoOathAccounts.transientFailure(failure)) invalid.run();
+            if (!SaoOathAccounts.transientFailure(failure) && !"gameTokenUnavailable".equals(failure.code())) invalid.run();
             throw new AuthenticationException(failure.getMessage());
         }
     }
 
-    /// Mints the game-scoped token for this launch from the launcher session. Only an explicit "endpoint missing" reply
-    /// (an account server older than sao_auth 1.9.3) falls back to the session token; every other failure stops the launch.
+    /// Never substitute the full account session for a missing or invalid game credential.
     private String gameToken() throws SaoAccountException {
-        JsonObject reply;
-        try { reply = client.json("POST", "sao/game-token", new JsonObject(), session.getAccessToken()); }
-        catch (SaoAccountException failure) {
-            if (!failure.code().equals("gameTokenUnavailable")) throw failure;
-            Logger.LOG.warning("ARGUS ID server has no game-scoped token (older than sao_auth 1.9.3); the game gets the launcher session token");
-            return session.getAccessToken();
-        }
+        JsonObject reply = client.json("POST", "sao/game-token", new JsonObject(), session.getAccessToken());
         try {
             String token = reply.get("accessToken").getAsString();
             String id = reply.getAsJsonObject("selectedProfile").get("id").getAsString();

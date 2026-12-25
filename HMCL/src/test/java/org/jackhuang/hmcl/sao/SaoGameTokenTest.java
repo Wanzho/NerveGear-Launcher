@@ -76,7 +76,7 @@ class SaoGameTokenTest {
         final AtomicInteger gameTokenStatus;
         /// Configurable final-session validation response.
         final AtomicInteger validateStatus = new AtomicInteger(204);
-        /// Every request seen, as "METHOD path auth=<bearer or ->", for leak checks.
+        /// Record only the classification, never the submitted value.
         final List<String> requests = new CopyOnWriteArrayList<>();
 
         /// Starts the stand-in on an ephemeral loopback port.
@@ -95,7 +95,7 @@ class SaoGameTokenTest {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             @Nullable String auth = exchange.getRequestHeaders().getFirst("Authorization");
             String path = exchange.getRequestURI().getPath();
-            requests.add(exchange.getRequestMethod() + " " + path + " auth=" + (auth == null ? "-" : auth));
+            requests.add(exchange.getRequestMethod() + " " + path + " auth=" + (auth == null ? "-" : ("Bearer " + FULL).equals(auth) ? "session" : "unexpected"));
             int status; JsonObject reply = new JsonObject();
             if (path.equals("/authserver/validate")) {
                 status = FULL.equals(JsonParser.parseString(body).getAsJsonObject().get("accessToken").getAsString()) ? validateStatus.get() : 403;
@@ -169,11 +169,11 @@ class SaoGameTokenTest {
     @Test void gameGetsOnlyTheGameScopedToken() throws Exception {
         try (Api api = new Api(200)) {
             SaoGameBridge.LaunchPlan plan = plan(account(api, () -> fail("A minted game token must not sign the player out")));
-            assertEquals(GAME, plan.auth().getAccessToken());
+            assertTrue(GAME.equals(plan.auth().getAccessToken()));
             List<String> values = handedToGame(plan);
             assertTrue(values.stream().noneMatch(value -> value.contains(FULL)), "Launcher session token must never reach the game");
             assertTrue(values.stream().anyMatch(value -> value.startsWith("-javaagent:")), "Injector agent still attached");
-            assertEquals(List.of("POST /authserver/validate auth=-", "POST /sao/game-token auth=Bearer " + FULL), api.requests,
+            assertEquals(List.of("POST /authserver/validate auth=-", "POST /sao/game-token auth=session"), api.requests,
                     "Session token goes only to the account API: validate body and game-token bearer");
             assertEquals("<access token>", org.jackhuang.hmcl.util.logging.Logger.filterForbiddenToken(GAME), "Game token is redacted in logs");
         }
@@ -190,12 +190,17 @@ class SaoGameTokenTest {
         }
     }
 
-    /// A server older than sao_auth 1.9.3 has no game-token route (404); the launch keeps today's behaviour.
-    @Test void oldServerFallsBackToTheSessionToken() throws Exception {
+    /// The session is still valid, but a missing game credential endpoint must not broaden game access.
+    @Test void missingGameTokenStopsLaunchWithoutSigningOut() throws Exception {
         for (int missing : new int[]{404, 405, 501}) {
             try (Api api = new Api(missing)) {
-                SaoGameBridge.LaunchPlan plan = plan(account(api, () -> fail("Fallback must not sign the player out")));
-                assertEquals(FULL, plan.auth().getAccessToken(), "Old server: the session token is passed as before (status " + missing + ")");
+                AtomicInteger revoked = new AtomicInteger();
+                var prepared = account(api, revoked::incrementAndGet);
+                assertThrows(AuthenticationException.class, prepared::logIn);
+                assertEquals(0, revoked.get());
+                assertEquals(2, api.requests.size());
+                api.gameTokenStatus.set(200);
+                assertTrue(GAME.equals(prepared.logIn().getAccessToken()));
             }
         }
     }
@@ -221,7 +226,7 @@ class SaoGameTokenTest {
                     assertEquals(0, revoked.get(), "Temporary response must not clear session");
                     assertEquals(validate ? 1 : 2, api.requests.size(), "No automatic POST retries");
                     api.validateStatus.set(204); api.gameTokenStatus.set(200);
-                    assertEquals(GAME, prepared.logIn().getAccessToken(), "Explicit later attempt may recover");
+                    assertTrue(GAME.equals(prepared.logIn().getAccessToken()), "Explicit later attempt may recover");
                 }
             }
     }
