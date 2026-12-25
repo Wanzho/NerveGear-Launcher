@@ -28,7 +28,10 @@ import java.io.IOException;
 interface SaoOathCredentials {
     /// A decrypted remembered credential; its password belongs to the caller and must be wiped.
     @NotNullByDefault
-    record Credential(String name, char[] password) { }
+    record Credential(String name, char[] password) {
+        /// Neither field belongs in diagnostics.
+        @Override public String toString() { return "Credential[redacted]"; }
+    }
 
     /// Reads the protected pair, or null when the player has not opted in.
     @Nullable Credential read() throws IOException;

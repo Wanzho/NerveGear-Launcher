@@ -57,27 +57,39 @@ final class SaoOathLaunchTicket implements AutoCloseable {
         String ticket;
         String issuedProfile;
         long expires;
+        long localLimit = SKEWED_LIFETIME;
         try {
-            ticket = reply.get("launchTicket").getAsString(); expires = reply.get("expiresAtMillis").getAsLong();
+            ticket = reply.get("launchTicket").getAsString();
+            var absolute = reply.getAsJsonPrimitive("expiresAtMillis");
+            if (!absolute.isNumber()) throw new IllegalArgumentException();
+            expires = Long.parseLong(absolute.getAsString());
+            if (reply.has("expiresIn")) {
+                var duration = reply.getAsJsonPrimitive("expiresIn");
+                if (!duration.isNumber()) throw new IllegalArgumentException();
+                int seconds = Integer.parseInt(duration.getAsString());
+                if (seconds < 1 || seconds > 600) throw new IllegalArgumentException();
+                localLimit = seconds * 1000L;
+            }
             issuedProfile = reply.get("id").getAsString();
         }
         catch (RuntimeException invalid) { throw new SaoAccountException("启动凭证无效", "invalidTicket"); }
-        long remaining = expires - System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        long remaining = expires - now;
         // The ticket was issued a moment ago and the server checks expiry with its own clock, so an expiry outside the
         // normal 10-minute window means the PC clock is off (common when time sync fails). Tolerate up to a day of skew
         // and remove the leftover file after a default lifetime instead.
         boolean skewed = remaining <= 0 || remaining > 600_000;
-        if (!ticket.matches("[A-Za-z0-9_-]{43}") || Math.abs(remaining) > MAX_CLOCK_SKEW
+        if (!ticket.matches("[A-Za-z0-9_-]{43}") || expires < now - MAX_CLOCK_SKEW || expires > now + MAX_CLOCK_SKEW
                 || !profileId.equalsIgnoreCase(issuedProfile)) throw new SaoAccountException("启动凭证已过期，请校准电脑时间后重试", "invalidTicket");
-        if (skewed) remaining = SKEWED_LIFETIME;
-        expiresAt = System.currentTimeMillis() + remaining;
+        remaining = skewed ? localLimit : Math.min(remaining, localLimit);
+        expiresAt = now + remaining;
         Logger.registerAccessToken(ticket);
         JsonObject file = new JsonObject(); file.addProperty("version", 1); file.addProperty("apiRoot", api);
         file.addProperty("profileId", profileId); file.addProperty("targetServer", server);
         // The game mod (packui LaunchTicket.take) checks this expiry against the PC clock and refuses anything outside
         // (now, now + 10 min]. The server checks its own clock and never reads this field, so write the expiry on the
         // PC's clock: identical when the clock is right, and still accepted by the game when it is off (C-3).
-        file.addProperty("ticket", ticket); file.addProperty("expiresAtMillis", System.currentTimeMillis() + remaining);
+        file.addProperty("ticket", ticket); file.addProperty("expiresAtMillis", expiresAt);
         expected = file.toString().getBytes(StandardCharsets.UTF_8);
         path = instance.resolve(FILE_NAME);
         SaoUninstaller.rejectLinksBelowRoot(path);
@@ -91,7 +103,7 @@ final class SaoOathLaunchTicket implements AutoCloseable {
             Files.write(temporary, expected, StandardOpenOption.TRUNCATE_EXISTING);
             SaoPackFiles.atomicMove(temporary, path);
         } finally { Files.deleteIfExists(temporary); }
-        CompletableFuture.delayedExecutor(remaining, TimeUnit.MILLISECONDS).execute(() -> { try { close(); } catch (IOException ignored) { } });
+        CompletableFuture.delayedExecutor(Math.max(0, expiresAt - System.currentTimeMillis()), TimeUnit.MILLISECONDS).execute(() -> { try { close(); } catch (IOException ignored) { } });
     }
 
     /// Restricts POSIX access to 0600 or installs an owner-only Windows ACL; fails if neither is supported.

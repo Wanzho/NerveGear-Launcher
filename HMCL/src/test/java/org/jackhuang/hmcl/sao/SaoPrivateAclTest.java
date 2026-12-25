@@ -99,4 +99,64 @@ class SaoPrivateAclTest {
         assertEquals("",SaoFriends.location(SaoData.Presence.OFFLINE,"第 7 层"));
     }
 
+
+    /// A skewed wall clock never extends the issuer's advertised lifetime.
+    @Test void ticketUsesOneBoundedDeadline() throws Exception {
+        long start=System.currentTimeMillis();
+        var document=reply(start+900_000);
+        document.addProperty("expiresIn", 30);
+        try (var proof=new SaoOathLaunchTicket(temporary,"http://127.0.0.1/","a".repeat(32),"localhost",document)) {
+            long end=System.currentTimeMillis();
+            long written=com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(
+                    temporary.resolve(SaoOathLaunchTicket.FILE_NAME))).getAsJsonObject().get("expiresAtMillis").getAsLong();
+            assertEquals(proof.expiresAt(),written);
+            assertTrue(start+30_000<=written && written<=end+30_000);
+        }
+        for (String invalid : List.of("0","601","1.5","1e2","null","true","\"30\"")) {
+            document.add("expiresIn",com.google.gson.JsonParser.parseString(invalid));
+            assertThrows(SaoAccountException.class,()->new SaoOathLaunchTicket(temporary,"http://127.0.0.1/","a".repeat(32),"localhost",document));
+            assertTrue(java.nio.file.Files.notExists(temporary.resolve(SaoOathLaunchTicket.FILE_NAME)));
+        }
+    }
+
+    /// No access to the system keychain. Use only the portable store in this private test root.
+    @Test void privateFallbackRejectsBroadAccessAndHonorsLogout() throws Exception {
+        var store=new SaoOathCredentialStore(temporary,false);
+        var password=java.util.UUID.randomUUID().toString().toCharArray();
+        try {
+            store.write("Fixture",password);
+            Path directory=temporary.resolve("oath-private"), file=directory.resolve("credential.bin");
+            var loaded=java.util.Objects.requireNonNull(store.read());
+            try {
+                assertTrue(java.util.Arrays.equals(password,loaded.password()));
+                assertTrue("Credential[redacted]".equals(loaded.toString()));
+            }
+            finally { java.util.Arrays.fill(loaded.password(),(char)0); }
+            if (java.nio.file.Files.getFileStore(file).supportsFileAttributeView("posix")) {
+                var mask=java.nio.file.attribute.PosixFilePermissions.fromString("rw-------");
+                assertEquals(mask,java.nio.file.Files.getPosixFilePermissions(file));
+                java.nio.file.Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"));
+                assertThrows(java.io.IOException.class,store::read);
+                java.nio.file.Files.setPosixFilePermissions(file,mask);
+            }
+            java.nio.file.Files.createFile(directory.resolve("signed-out"));
+            assertNull(new SaoOathCredentialStore(temporary,false).read());
+            store.delete();
+            assertTrue(java.nio.file.Files.notExists(file));
+            assertNull(store.read());
+        } finally { java.util.Arrays.fill(password,(char)0); }
+    }
+
+    /// An older cleanup must never remove the next handoff even when the two files have equal lengths.
+    @Test void oldCleanupLeavesReplacementAlone() throws Exception {
+        var before=reply(System.currentTimeMillis()+60_000);
+        var after=before.deepCopy();
+        after.addProperty("launchTicket","R".repeat(43));
+        try (var old=new SaoOathLaunchTicket(temporary,"http://127.0.0.1/","a".repeat(32),"localhost",before);
+             var current=new SaoOathLaunchTicket(temporary,"http://127.0.0.1/","a".repeat(32),"localhost",after)) {
+            old.close();
+            assertTrue(current.unclaimed());
+        }
+        assertTrue(java.nio.file.Files.notExists(temporary.resolve(SaoOathLaunchTicket.FILE_NAME)));
+    }
 }

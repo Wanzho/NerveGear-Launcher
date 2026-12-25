@@ -78,6 +78,11 @@ public final class SaoWindowsPrivatePaths {
         }
     }
 
+    /// Inspect an existing credential file without rewriting permissions on any pre-existing file.
+    static void verifyPrivate(Path path) throws IOException {
+        verify(path, Native.load("Advapi32", WindowsSecurity.class), Native.load("Kernel32", WindowsKernel.class));
+    }
+
     /// Applies and verifies the native DACL, retaining detailed failures for the launch log.
     private static void protectNative(Path path, boolean directory) throws IOException {
         WindowsSecurity api = Native.load("Advapi32",WindowsSecurity.class);

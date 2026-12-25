@@ -102,10 +102,10 @@ final class SaoOathCredentialStore implements SaoOathCredentials {
     /// Decrypts the native item or fallback envelope; corrupt payloads fail closed without deletion.
     @Override public synchronized @Nullable Credential read() throws IOException {
         SaoUninstaller.rejectLinksBelowRoot(directory);
-        if (Files.exists(directory.resolve("signed-out"), LinkOption.NOFOLLOW_LINKS)) return null;
+        if (!Files.notExists(directory.resolve("signed-out"), LinkOption.NOFOLLOW_LINKS)) return null;
         byte @Nullable [] bytes = null;
         try {
-            if (Files.exists(directory.resolve("credential.bin"), LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.notExists(directory.resolve("credential.bin"), LinkOption.NOFOLLOW_LINKS)) {
                 byte[] envelope = readBounded("credential.bin");
                 try { bytes = SaoAccountProtection.reveal(envelope); }
                 finally { Arrays.fill(envelope, (byte) 0); }
@@ -170,10 +170,21 @@ final class SaoOathCredentialStore implements SaoOathCredentials {
     private void checkedDirectory() throws IOException {
         SaoUninstaller.rejectLinksBelowRoot(directory);
         Files.createDirectories(directory);
-        try { Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------")); }
-        catch (UnsupportedOperationException ignore) { }
+        protectLocal(directory, true);
         for (String name : new String[]{"credential.bin", "signed-out"})
             if (Files.isSymbolicLink(directory.resolve(name))) throw new IOException("账号存储路径包含链接");
+    }
+
+    /// Apply privacy only to our private directory and freshly created output files.
+    private static void protectLocal(Path path, boolean directory) throws IOException {
+        if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
+            var permissions = PosixFilePermissions.fromString(directory ? "rwx------" : "rw-------");
+            Files.setPosixFilePermissions(path, permissions);
+            if (!Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS).equals(permissions))
+                throw new IOException("无法限制账号存储访问权限");
+        } else if (com.sun.jna.Platform.isWindows()) {
+            SaoWindowsPrivatePaths.protect(path, directory);
+        } else throw new IOException("账号存储所在磁盘不支持私有权限");
     }
 
     /// Reads a bounded ordinary secret file without following links.
@@ -181,6 +192,13 @@ final class SaoOathCredentialStore implements SaoOathCredentials {
         checkedDirectory();
         Path file = directory.resolve(name);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > LIMIT) throw new IOException("账号存储文件无效");
+        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            if (!Files.getOwner(file,LinkOption.NOFOLLOW_LINKS).equals(Files.getOwner(directory,LinkOption.NOFOLLOW_LINKS))
+                    || !Files.getPosixFilePermissions(file,LinkOption.NOFOLLOW_LINKS).equals(PosixFilePermissions.fromString("rw-------")))
+                throw new IOException("账号存储权限无效，请重新登录");
+        } else if (com.sun.jna.Platform.isWindows()) {
+            SaoWindowsPrivatePaths.verifyPrivate(file);
+        } else throw new IOException("无法确认账号存储权限");
         try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
             byte[] bytes = input.readNBytes(LIMIT + 1);
             if (bytes.length > LIMIT) throw new IOException("账号存储文件过大");
@@ -193,9 +211,8 @@ final class SaoOathCredentialStore implements SaoOathCredentials {
         checkedDirectory();
         Path temporary = Files.createTempFile(directory, "private-", ".tmp");
         try {
-            try { Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rw-------")); }
-            catch (UnsupportedOperationException ignore) { }
-            Files.write(temporary, bytes);
+            protectLocal(temporary, false);
+            Files.write(temporary, bytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
             SaoPackFiles.atomicMove(temporary, directory.resolve(name));
         } finally { Files.deleteIfExists(temporary); }
     }
