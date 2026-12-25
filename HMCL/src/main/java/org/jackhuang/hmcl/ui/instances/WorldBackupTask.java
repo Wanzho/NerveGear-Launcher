@@ -27,6 +27,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -34,6 +35,9 @@ import java.util.zip.ZipOutputStream;
  * @author Glavo
  */
 public final class WorldBackupTask extends Task<Path> {
+
+    /// Shared with the backup list so background saves never initialize JavaFX controls.
+    static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
     private final World world;
     private final Path backupsDir;
@@ -49,7 +53,7 @@ public final class WorldBackupTask extends Task<Path> {
     public void execute() throws Exception {
         try (FileChannel lockChannel = needLock ? world.lock() : null) {
             Files.createDirectories(backupsDir);
-            String time = LocalDateTime.now().format(WorldBackupsPage.TIME_FORMATTER);
+            String time = LocalDateTime.now().format(TIME_FORMATTER);
             String baseName = time + "_" + world.getFileName();
             Path backupFile = null;
             OutputStream outputStream = null;

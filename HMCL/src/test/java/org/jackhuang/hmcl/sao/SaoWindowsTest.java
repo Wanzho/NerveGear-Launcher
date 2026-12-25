@@ -18,6 +18,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package org.jackhuang.hmcl.sao;
 
+import org.jackhuang.hmcl.game.World;
+import org.jackhuang.hmcl.ui.instances.WorldBackupTask;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
@@ -226,6 +228,16 @@ class SaoWindowsTest {
             }
             served.get(5, TimeUnit.SECONDS);
         }
+    }
+
+    /// Run directly so a toolkit initialization error reaches JUnit even without a task completion callback.
+    @Test void backupTaskNamesArchiveWithoutToolkit() throws Exception {
+        Path directory = temporary.resolve("practice");
+        world(directory, "Fixture world", 123456789L, 1);
+        var task = new WorldBackupTask(new World(directory), temporary.resolve("backups"), true);
+        task.execute();
+        assertTrue(Objects.requireNonNull(task.getResult()).getFileName().toString()
+                .matches("[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}_practice[.]zip"));
     }
 
     /// Saves come from NBT, and restore makes a fresh current-world backup before replacing any player data.

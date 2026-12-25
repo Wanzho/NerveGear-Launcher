@@ -48,7 +48,6 @@ import org.jetbrains.annotations.NotNull;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -66,8 +65,6 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
  * @author Glavo
  */
 public final class WorldBackupsPage extends ListPageBase<WorldBackupsPage.BackupInfo> implements WorldManagePage.WorldRefreshable {
-    static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
-
     private final World world;
     private final Path backupsDir;
     private final BooleanProperty readOnly;
@@ -94,7 +91,7 @@ public final class WorldBackupsPage extends ListPageBase<WorldBackupsPage.Backup
                             try {
                                 Matcher matcher = backupFileNamePattern.matcher(path.getFileName().toString());
                                 if (matcher.matches()) {
-                                    LocalDateTime time = LocalDateTime.parse(matcher.group("datetime"), TIME_FORMATTER);
+                                    LocalDateTime time = LocalDateTime.parse(matcher.group("datetime"), WorldBackupTask.TIME_FORMATTER);
                                     int count = 0;
 
                                     if (matcher.group("count") != null) {
@@ -137,7 +134,7 @@ public final class WorldBackupsPage extends ListPageBase<WorldBackupsPage.Backup
                 throw new AssertionError("Wrong backup file name" + path);
             }
 
-            LocalDateTime time = LocalDateTime.parse(matcher.group("datetime"), TIME_FORMATTER);
+            LocalDateTime time = LocalDateTime.parse(matcher.group("datetime"), WorldBackupTask.TIME_FORMATTER);
             int count = 0;
 
             if (matcher.group("count") != null) {
