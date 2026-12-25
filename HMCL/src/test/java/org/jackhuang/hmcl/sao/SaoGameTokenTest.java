@@ -196,7 +196,8 @@ class SaoGameTokenTest {
             try (Api api = new Api(missing)) {
                 AtomicInteger revoked = new AtomicInteger();
                 var prepared = account(api, revoked::incrementAndGet);
-                assertThrows(AuthenticationException.class, prepared::logIn);
+                var failure = assertThrows(AuthenticationException.class, prepared::logIn);
+                assertEquals("Link Start 失败：账号服务暂不支持游戏凭证，请等待服务更新后重试", SaoPackEngine.launchFailure(failure));
                 assertEquals(0, revoked.get());
                 assertEquals(2, api.requests.size());
                 api.gameTokenStatus.set(200);

@@ -154,6 +154,8 @@ final class SaoErrorPresentation {
                 return new Message("无法下载 Java 17", "请检查网络后重试，或在设置中选择已安装的兼容版本。", details);
             return new Message("未找到兼容的 Java 17", "请在设置中安装 Java 17，或选择已安装的兼容版本。", details);
         }
+        if (contains(reason, "账号服务暂不支持游戏凭证"))
+            return new Message("账号服务暂不支持游戏凭证", "请等待服务更新后重试。", details);
         if (contains(reason, "启动凭证", "进服凭证", "启动票据", "invalidticket"))
             return new Message("启动凭证已失效", "请返回启动器，重新选择「Link Start」。", details);
         if (contains(reason, "登录已失效", "无效会话", "invalid session"))

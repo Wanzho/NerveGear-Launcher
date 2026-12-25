@@ -31,6 +31,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Checks the player-facing text and technical preview independently of JavaFX.
 @NotNullByDefault
 class SaoErrorPresentationTest {
+    /// An older account service requires a server update, even when the session remains valid.
+    @Test
+    void unsupportedGameTokenExplainsServerUpdate() {
+        var message = SaoErrorPresentation.describe("Link Start 失败：账号服务暂不支持游戏凭证，请等待服务更新后重试");
+        assertEquals("账号服务暂不支持游戏凭证", message.summary());
+        assertEquals("请等待服务更新后重试。", message.action());
+    }
+
     /// A large batch presents the failure count and recovery action without leaking raw request text into the UI summary.
     @Test
     void downloadTimeout() {
